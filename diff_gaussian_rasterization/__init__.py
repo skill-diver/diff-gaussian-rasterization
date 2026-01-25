@@ -27,6 +27,9 @@ def rasterize_gaussians(
     scales,
     rotations,
     cov3Ds_precomp,
+    grad_mask,
+    tile_mask,
+    active_indices,
     raster_settings,
 ):
     return _RasterizeGaussians.apply(
@@ -38,6 +41,9 @@ def rasterize_gaussians(
         scales,
         rotations,
         cov3Ds_precomp,
+        grad_mask,
+        tile_mask,
+        active_indices,
         raster_settings,
     )
 
@@ -53,6 +59,9 @@ class _RasterizeGaussians(torch.autograd.Function):
         scales,
         rotations,
         cov3Ds_precomp,
+        grad_mask,
+        tile_mask,
+        active_indices,
         raster_settings,
     ):
 
@@ -86,6 +95,13 @@ class _RasterizeGaussians(torch.autograd.Function):
         # Keep relevant tensors for backward
         ctx.raster_settings = raster_settings
         ctx.num_rendered = num_rendered
+        ctx.grad_mask = grad_mask
+        ctx.tile_mask = tile_mask
+        if active_indices is None:
+            active_indices = means3D.new_empty((0,), dtype=torch.int32)
+        elif active_indices.dtype != torch.int32:
+            active_indices = active_indices.to(dtype=torch.int32)
+        ctx.active_indices = active_indices
         ctx.save_for_backward(colors_precomp, means3D, scales, rotations, cov3Ds_precomp, radii, sh, opacities, geomBuffer, binningBuffer, imgBuffer)
         return color, radii, invdepths
 
@@ -96,6 +112,15 @@ class _RasterizeGaussians(torch.autograd.Function):
         num_rendered = ctx.num_rendered
         raster_settings = ctx.raster_settings
         colors_precomp, means3D, scales, rotations, cov3Ds_precomp, radii, sh, opacities, geomBuffer, binningBuffer, imgBuffer = ctx.saved_tensors
+        grad_mask = getattr(ctx, "grad_mask", None)
+        if grad_mask is None or grad_mask.numel() == 0:
+            grad_mask = means3D.new_empty((0,), dtype=torch.bool)
+        tile_mask = getattr(ctx, "tile_mask", None)
+        if tile_mask is None or tile_mask.numel() == 0:
+            tile_mask = means3D.new_empty((0,), dtype=torch.bool)
+        active_indices = getattr(ctx, "active_indices", None)
+        if active_indices is None or active_indices.numel() == 0:
+            active_indices = means3D.new_empty((0,), dtype=torch.int32)
 
         # Restructure args as C++ method expects them
         args = (raster_settings.bg,
@@ -120,6 +145,9 @@ class _RasterizeGaussians(torch.autograd.Function):
                 num_rendered,
                 binningBuffer,
                 imgBuffer,
+                grad_mask,
+                tile_mask,
+                active_indices,
                 raster_settings.antialiasing,
                 raster_settings.debug)
 
@@ -135,6 +163,9 @@ class _RasterizeGaussians(torch.autograd.Function):
             grad_scales,
             grad_rotations,
             grad_cov3Ds_precomp,
+            None,
+            None,
+            None,
             None,
         )
 
@@ -171,7 +202,7 @@ class GaussianRasterizer(nn.Module):
             
         return visible
 
-    def forward(self, means3D, means2D, opacities, shs = None, colors_precomp = None, scales = None, rotations = None, cov3D_precomp = None):
+    def forward(self, means3D, means2D, opacities, shs = None, colors_precomp = None, scales = None, rotations = None, cov3D_precomp = None, grad_mask = None, tile_mask = None, active_indices = None):
         
         raster_settings = self.raster_settings
 
@@ -192,6 +223,14 @@ class GaussianRasterizer(nn.Module):
             rotations = torch.Tensor([])
         if cov3D_precomp is None:
             cov3D_precomp = torch.Tensor([])
+        if grad_mask is None:
+            grad_mask = means3D.new_empty((0,), dtype=torch.bool)
+        if tile_mask is None:
+            tile_mask = means3D.new_empty((0,), dtype=torch.bool)
+        if active_indices is None:
+            active_indices = means3D.new_empty((0,), dtype=torch.int32)
+        elif active_indices.dtype != torch.int32:
+            active_indices = active_indices.to(dtype=torch.int32)
 
         # Invoke C++/CUDA rasterization routine
         return rasterize_gaussians(
@@ -203,6 +242,41 @@ class GaussianRasterizer(nn.Module):
             scales, 
             rotations,
             cov3D_precomp,
+            grad_mask,
+            tile_mask,
+            active_indices,
             raster_settings, 
         )
 
+
+class SparseGaussianAdam(torch.optim.Adam):
+    def __init__(self, params, lr, eps):
+        super().__init__(params=params, lr=lr, eps=eps)
+
+    @torch.no_grad()
+    def step(self, visibility, N):
+        for group in self.param_groups:
+            lr = group["lr"]
+            eps = group["eps"]
+
+            assert len(group["params"]) == 1, "more than one tensor in group"
+            param = group["params"][0]
+            if param.grad is None:
+                continue
+
+            state = self.state[param]
+            if len(state) == 0:
+                state["step"] = torch.tensor(0.0, dtype=torch.float32)
+                state["exp_avg"] = torch.zeros_like(param, memory_format=torch.preserve_format)
+                state["exp_avg_sq"] = torch.zeros_like(param, memory_format=torch.preserve_format)
+
+            stored_state = self.state.get(param, None)
+            exp_avg = stored_state["exp_avg"]
+            exp_avg_sq = stored_state["exp_avg_sq"]
+            M = param.numel() // N
+            if visibility is None or visibility.numel() == 0:
+                continue
+            if visibility.dtype == torch.bool:
+                _C.adamUpdate(param, param.grad, exp_avg, exp_avg_sq, visibility, lr, 0.9, 0.999, eps, N, M)
+            else:
+                _C.adamUpdateIndexed(param, param.grad, exp_avg, exp_avg_sq, visibility, lr, 0.9, 0.999, eps, N, M)

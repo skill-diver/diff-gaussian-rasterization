@@ -62,6 +62,9 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	const int R,
 	const torch::Tensor& binningBuffer,
 	const torch::Tensor& imageBuffer,
+	const torch::Tensor& grad_mask,
+	const torch::Tensor& tile_mask,
+	const torch::Tensor& active_indices,
 	const bool antialiasing,
 	const bool debug);
 		
@@ -69,3 +72,29 @@ torch::Tensor markVisible(
 		torch::Tensor& means3D,
 		torch::Tensor& viewmatrix,
 		torch::Tensor& projmatrix);
+
+void adamUpdate(
+		torch::Tensor &param,
+		torch::Tensor &param_grad,
+		torch::Tensor &exp_avg,
+		torch::Tensor &exp_avg_sq,
+		torch::Tensor &visible,
+		const float lr,
+		const float b1,
+		const float b2,
+		const float eps,
+		const uint32_t N,
+		const uint32_t M);
+
+void adamUpdateIndexed(
+		torch::Tensor &param,
+		torch::Tensor &param_grad,
+		torch::Tensor &exp_avg,
+		torch::Tensor &exp_avg_sq,
+		torch::Tensor &active_indices,
+		const float lr,
+		const float b1,
+		const float b2,
+		const float eps,
+		const uint32_t N,
+		const uint32_t M);

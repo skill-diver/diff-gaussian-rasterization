@@ -110,6 +110,54 @@ __global__ void duplicateWithKeys(
 	}
 }
 
+__global__ void gatherActiveCounts(
+	int K,
+	const int* active_indices,
+	const uint32_t* tiles_touched,
+	uint32_t* active_counts)
+{
+	auto idx = cg::this_grid().thread_rank();
+	if (idx >= K)
+		return;
+	const int g_idx = active_indices[idx];
+	if (g_idx < 0)
+	{
+		active_counts[idx] = 0;
+		return;
+	}
+	active_counts[idx] = tiles_touched[static_cast<uint32_t>(g_idx)];
+}
+
+__global__ void compactActiveLists(
+	int K,
+	const int* active_indices,
+	const uint32_t* active_offsets,
+	const uint32_t* point_offsets,
+	const uint32_t* tiles_touched,
+	const uint64_t* keys_unsorted,
+	const uint32_t* vals_unsorted,
+	uint64_t* out_keys,
+	uint32_t* out_vals)
+{
+	auto idx = cg::this_grid().thread_rank();
+	if (idx >= K)
+		return;
+	const int g_idx = active_indices[idx];
+	if (g_idx < 0)
+		return;
+	const uint32_t ug = static_cast<uint32_t>(g_idx);
+	const uint32_t count = tiles_touched[ug];
+	if (count == 0)
+		return;
+	const uint32_t src_off = (ug == 0) ? 0 : point_offsets[ug - 1];
+	const uint32_t dst_off = (idx == 0) ? 0 : active_offsets[idx - 1];
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		out_keys[dst_off + i] = keys_unsorted[src_off + i];
+		out_vals[dst_off + i] = vals_unsorted[src_off + i];
+	}
+}
+
 // Check keys to see if it is at the start/end of one tile's range in 
 // the full sorted list. If yes, write start/end of this tile. 
 // Run once per instanced (duplicated) Gaussian ID.
@@ -359,6 +407,10 @@ void CudaRasterizer::Rasterizer::backward(
 	const float* campos,
 	const float tan_fovx, float tan_fovy,
 	const int* radii,
+	const bool* grad_mask,
+	const bool* tile_mask,
+	const int* active_indices,
+	const int active_count,
 	char* geom_buffer,
 	char* binning_buffer,
 	char* img_buffer,
@@ -396,11 +448,110 @@ void CudaRasterizer::Rasterizer::backward(
 	// opacity and RGB of Gaussians from per-pixel loss gradients.
 	// If we were given precomputed colors and not SHs, use them.
 	const float* color_ptr = (colors_precomp != nullptr) ? colors_precomp : geomState.rgb;
+	const uint2* ranges_ptr = imgState.ranges;
+	const uint32_t* point_list_ptr = binningState.point_list;
+	const bool* render_grad_mask = grad_mask;
+
+	uint32_t* active_counts = nullptr;
+	uint32_t* active_offsets = nullptr;
+	uint64_t* active_keys_unsorted = nullptr;
+	uint32_t* active_vals_unsorted = nullptr;
+	uint64_t* active_keys = nullptr;
+	uint32_t* active_vals = nullptr;
+	uint2* active_ranges = nullptr;
+	void* scan_temp = nullptr;
+	void* sort_temp = nullptr;
+
+	if (active_indices != nullptr && active_count > 0)
+	{
+		size_t scan_size = 0;
+		if (cudaMalloc(&active_counts, active_count * sizeof(uint32_t)) != cudaSuccess)
+			throw std::runtime_error("cudaMalloc failed for active_counts");
+		if (cudaMalloc(&active_offsets, active_count * sizeof(uint32_t)) != cudaSuccess)
+			throw std::runtime_error("cudaMalloc failed for active_offsets");
+
+		gatherActiveCounts << <(active_count + 255) / 256, 256 >> > (
+			active_count,
+			active_indices,
+			geomState.tiles_touched,
+			active_counts);
+		CHECK_CUDA(, debug)
+
+		CHECK_CUDA(cub::DeviceScan::InclusiveSum(nullptr, scan_size, active_counts, active_offsets, active_count), debug)
+		if (cudaMalloc(&scan_temp, scan_size) != cudaSuccess)
+			throw std::runtime_error("cudaMalloc failed for scan_temp");
+		CHECK_CUDA(cub::DeviceScan::InclusiveSum(scan_temp, scan_size, active_counts, active_offsets, active_count), debug)
+
+		uint32_t num_rendered_active = 0;
+		CHECK_CUDA(cudaMemcpy(&num_rendered_active, active_offsets + active_count - 1, sizeof(uint32_t), cudaMemcpyDeviceToHost), debug)
+		if (num_rendered_active > 0)
+		{
+			if (cudaMalloc(&active_keys_unsorted, num_rendered_active * sizeof(uint64_t)) != cudaSuccess)
+				throw std::runtime_error("cudaMalloc failed for active_keys_unsorted");
+			if (cudaMalloc(&active_vals_unsorted, num_rendered_active * sizeof(uint32_t)) != cudaSuccess)
+				throw std::runtime_error("cudaMalloc failed for active_vals_unsorted");
+			if (cudaMalloc(&active_keys, num_rendered_active * sizeof(uint64_t)) != cudaSuccess)
+				throw std::runtime_error("cudaMalloc failed for active_keys");
+			if (cudaMalloc(&active_vals, num_rendered_active * sizeof(uint32_t)) != cudaSuccess)
+				throw std::runtime_error("cudaMalloc failed for active_vals");
+
+			compactActiveLists << <(active_count + 255) / 256, 256 >> > (
+				active_count,
+				active_indices,
+				active_offsets,
+				geomState.point_offsets,
+				geomState.tiles_touched,
+				binningState.point_list_keys_unsorted,
+				binningState.point_list_unsorted,
+				active_keys_unsorted,
+				active_vals_unsorted);
+			CHECK_CUDA(, debug)
+
+			int bit = getHigherMsb(tile_grid.x * tile_grid.y);
+			size_t sort_size = 0;
+			CHECK_CUDA(cub::DeviceRadixSort::SortPairs(
+				nullptr,
+				sort_size,
+				active_keys_unsorted, active_keys,
+				active_vals_unsorted, active_vals,
+				num_rendered_active, 0, 32 + bit), debug)
+			if (cudaMalloc(&sort_temp, sort_size) != cudaSuccess)
+				throw std::runtime_error("cudaMalloc failed for sort_temp");
+			CHECK_CUDA(cub::DeviceRadixSort::SortPairs(
+				sort_temp,
+				sort_size,
+				active_keys_unsorted, active_keys,
+				active_vals_unsorted, active_vals,
+				num_rendered_active, 0, 32 + bit), debug)
+
+			const uint32_t tile_count = tile_grid.x * tile_grid.y;
+			if (cudaMalloc(&active_ranges, tile_count * sizeof(uint2)) != cudaSuccess)
+				throw std::runtime_error("cudaMalloc failed for active_ranges");
+			CHECK_CUDA(cudaMemset(active_ranges, 0, tile_count * sizeof(uint2)), debug)
+
+			identifyTileRanges << <(num_rendered_active + 255) / 256, 256 >> > (
+				num_rendered_active,
+				active_keys,
+				active_ranges);
+			CHECK_CUDA(, debug)
+
+			ranges_ptr = active_ranges;
+			point_list_ptr = active_vals;
+			render_grad_mask = nullptr;
+		}
+		else
+		{
+			if (scan_temp) cudaFree(scan_temp);
+			if (active_offsets) cudaFree(active_offsets);
+			if (active_counts) cudaFree(active_counts);
+			return;
+		}
+	}
 	CHECK_CUDA(BACKWARD::render(
 		tile_grid,
 		block,
-		imgState.ranges,
-		binningState.point_list,
+		ranges_ptr,
+		point_list_ptr,
 		width, height,
 		background,
 		geomState.means2D,
@@ -415,7 +566,9 @@ void CudaRasterizer::Rasterizer::backward(
 		(float4*)dL_dconic,
 		dL_dopacity,
 		dL_dcolor,
-		dL_dinvdepth), debug);
+		dL_dinvdepth,
+		render_grad_mask,
+		tile_mask), debug);
 
 	// Take care of the rest of preprocessing. Was the precomputed covariance
 	// given to us or a scales/rot pair? If precomputed, pass that. If not,
@@ -446,5 +599,16 @@ void CudaRasterizer::Rasterizer::backward(
 		dL_dsh,
 		(glm::vec3*)dL_dscale,
 		(glm::vec4*)dL_drot,
-		antialiasing), debug);
+		antialiasing,
+		grad_mask), debug);
+
+	if (sort_temp) cudaFree(sort_temp);
+	if (active_ranges) cudaFree(active_ranges);
+	if (active_vals) cudaFree(active_vals);
+	if (active_keys) cudaFree(active_keys);
+	if (active_vals_unsorted) cudaFree(active_vals_unsorted);
+	if (active_keys_unsorted) cudaFree(active_keys_unsorted);
+	if (scan_temp) cudaFree(scan_temp);
+	if (active_offsets) cudaFree(active_offsets);
+	if (active_counts) cudaFree(active_counts);
 }

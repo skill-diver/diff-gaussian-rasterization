@@ -20,6 +20,7 @@
 #include <memory>
 #include "cuda_rasterizer/config.h"
 #include "cuda_rasterizer/rasterizer.h"
+#include "cuda_rasterizer/adam.h"
 #include <fstream>
 #include <string>
 #include <functional>
@@ -147,6 +148,9 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	const int R,
 	const torch::Tensor& binningBuffer,
 	const torch::Tensor& imageBuffer,
+	const torch::Tensor& grad_mask,
+	const torch::Tensor& tile_mask,
+	const torch::Tensor& active_indices,
 	const bool antialiasing,
 	const bool debug)
 {
@@ -183,6 +187,24 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 
   if(P != 0)
   {  
+	  const bool* grad_mask_ptr = nullptr;
+	  if (grad_mask.numel() != 0)
+	  {
+		  grad_mask_ptr = grad_mask.contiguous().data<bool>();
+	  }
+	  const bool* tile_mask_ptr = nullptr;
+	  if (tile_mask.numel() != 0)
+	  {
+		  tile_mask_ptr = tile_mask.contiguous().data<bool>();
+	  }
+	  const int* active_indices_ptr = nullptr;
+	  int active_count = 0;
+	  if (active_indices.numel() != 0)
+	  {
+		  active_indices_ptr = active_indices.contiguous().data_ptr<int>();
+		  active_count = static_cast<int>(active_indices.numel());
+	  }
+
 	  CudaRasterizer::Rasterizer::backward(P, degree, M, R,
 	  background.contiguous().data<float>(),
 	  W, H, 
@@ -200,6 +222,10 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	  tan_fovx,
 	  tan_fovy,
 	  radii.contiguous().data<int>(),
+	  grad_mask_ptr,
+	  tile_mask_ptr,
+	  active_indices_ptr,
+	  active_count,
 	  reinterpret_cast<char*>(geomBuffer.contiguous().data_ptr()),
 	  reinterpret_cast<char*>(binningBuffer.contiguous().data_ptr()),
 	  reinterpret_cast<char*>(imageBuffer.contiguous().data_ptr()),
@@ -222,6 +248,33 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   return std::make_tuple(dL_dmeans2D, dL_dcolors, dL_dopacity, dL_dmeans3D, dL_dcov3D, dL_dsh, dL_dscales, dL_drotations);
 }
 
+void adamUpdateIndexed(
+		torch::Tensor &param,
+		torch::Tensor &param_grad,
+		torch::Tensor &exp_avg,
+		torch::Tensor &exp_avg_sq,
+		torch::Tensor &active_indices,
+		const float lr,
+		const float b1,
+		const float b2,
+		const float eps,
+		const uint32_t N,
+		const uint32_t M) {
+	ADAM::adamUpdateIndexed(
+		param.contiguous().data<float>(),
+		param_grad.contiguous().data<float>(),
+		exp_avg.contiguous().data<float>(),
+		exp_avg_sq.contiguous().data<float>(),
+		active_indices.contiguous().data_ptr<int>(),
+		static_cast<uint32_t>(active_indices.numel()),
+		lr,
+		b1,
+		b2,
+		eps,
+		N,
+		M);
+}
+
 torch::Tensor markVisible(
 		torch::Tensor& means3D,
 		torch::Tensor& viewmatrix,
@@ -241,4 +294,31 @@ torch::Tensor markVisible(
   }
   
   return present;
+}
+
+void adamUpdate(
+	torch::Tensor &param,
+	torch::Tensor &param_grad,
+	torch::Tensor &exp_avg,
+	torch::Tensor &exp_avg_sq,
+	torch::Tensor &visible,
+	const float lr,
+	const float b1,
+	const float b2,
+	const float eps,
+	const uint32_t N,
+	const uint32_t M
+){
+	ADAM::adamUpdate(
+		param.contiguous().data<float>(),
+		param_grad.contiguous().data<float>(),
+		exp_avg.contiguous().data<float>(),
+		exp_avg_sq.contiguous().data<float>(),
+		visible.contiguous().data<bool>(),
+		lr,
+		b1,
+		b2,
+		eps,
+		N,
+		M);
 }
