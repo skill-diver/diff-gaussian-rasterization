@@ -251,6 +251,7 @@ int CudaRasterizer::Rasterizer::forward(
 	const float* background,
 	const int width, int height,
 	const float* means3D,
+	const bool* grad_mask,
 	const float* shs,
 	const float* colors_precomp,
 	const float* opacities,
@@ -298,6 +299,7 @@ int CudaRasterizer::Rasterizer::forward(
 	CHECK_CUDA(FORWARD::preprocess(
 		P, D, M,
 		means3D,
+		grad_mask,
 		(glm::vec3*)scales,
 		scale_modifier,
 		(glm::vec4*)rotations,
@@ -408,6 +410,7 @@ void CudaRasterizer::Rasterizer::backward(
 	const float tan_fovx, float tan_fovy,
 	const int* radii,
 	const bool* grad_mask,
+	const bool* color_grad_mask,
 	const bool* tile_mask,
 	const int* active_indices,
 	const int active_count,
@@ -568,6 +571,7 @@ void CudaRasterizer::Rasterizer::backward(
 		dL_dcolor,
 		dL_dinvdepth,
 		render_grad_mask,
+		color_grad_mask,
 		tile_mask), debug);
 
 	// Take care of the rest of preprocessing. Was the precomputed covariance
@@ -600,7 +604,8 @@ void CudaRasterizer::Rasterizer::backward(
 		(glm::vec3*)dL_dscale,
 		(glm::vec4*)dL_drot,
 		antialiasing,
-		grad_mask), debug);
+		grad_mask,
+		color_grad_mask), debug);
 
 	if (sort_temp) cudaFree(sort_temp);
 	if (active_ranges) cudaFree(active_ranges);

@@ -151,6 +151,7 @@ __device__ void computeCov3D(const glm::vec3 scale, float mod, const glm::vec4 r
 template<int C>
 __global__ void preprocessCUDA(int P, int D, int M,
 	const float* orig_points,
+	const bool* grad_mask,
 	const glm::vec3* scales,
 	const float scale_modifier,
 	const glm::vec4* rotations,
@@ -184,6 +185,9 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	// this Gaussian will not be processed further.
 	radii[idx] = 0;
 	tiles_touched[idx] = 0;
+
+	if (grad_mask && !grad_mask[idx])
+		return;
 
 	// Perform near culling, quit if outside.
 	float3 p_view;
@@ -428,6 +432,7 @@ void FORWARD::render(
 
 void FORWARD::preprocess(int P, int D, int M,
 	const float* means3D,
+	const bool* grad_mask,
 	const glm::vec3* scales,
 	const float scale_modifier,
 	const glm::vec4* rotations,
@@ -456,6 +461,7 @@ void FORWARD::preprocess(int P, int D, int M,
 	preprocessCUDA<NUM_CHANNELS> << <(P + 255) / 256, 256 >> > (
 		P, D, M,
 		means3D,
+		grad_mask,
 		scales,
 		scale_modifier,
 		rotations,

@@ -28,9 +28,11 @@ def rasterize_gaussians(
     rotations,
     cov3Ds_precomp,
     grad_mask,
+    color_grad_mask,
     tile_mask,
     active_indices,
     raster_settings,
+    grad_mask_forward=True,
 ):
     return _RasterizeGaussians.apply(
         means3D,
@@ -42,9 +44,11 @@ def rasterize_gaussians(
         rotations,
         cov3Ds_precomp,
         grad_mask,
+        color_grad_mask,
         tile_mask,
         active_indices,
         raster_settings,
+        grad_mask_forward,
     )
 
 class _RasterizeGaussians(torch.autograd.Function):
@@ -60,10 +64,20 @@ class _RasterizeGaussians(torch.autograd.Function):
         rotations,
         cov3Ds_precomp,
         grad_mask,
+        color_grad_mask,
         tile_mask,
         active_indices,
         raster_settings,
+        grad_mask_forward,
     ):
+        if grad_mask is None:
+            grad_mask = means3D.new_empty((0,), dtype=torch.bool)
+        if color_grad_mask is None:
+            color_grad_mask = means3D.new_empty((0,), dtype=torch.bool)
+        if not grad_mask_forward:
+            grad_mask_fwd = means3D.new_empty((0,), dtype=torch.bool)
+        else:
+            grad_mask_fwd = grad_mask
 
         # Restructure arguments the way that the C++ lib expects them
         args = (
@@ -86,6 +100,7 @@ class _RasterizeGaussians(torch.autograd.Function):
             raster_settings.campos,
             raster_settings.prefiltered,
             raster_settings.antialiasing,
+            grad_mask_fwd,
             raster_settings.debug
         )
 
@@ -96,6 +111,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         ctx.raster_settings = raster_settings
         ctx.num_rendered = num_rendered
         ctx.grad_mask = grad_mask
+        ctx.color_grad_mask = color_grad_mask
         ctx.tile_mask = tile_mask
         if active_indices is None:
             active_indices = means3D.new_empty((0,), dtype=torch.int32)
@@ -115,6 +131,9 @@ class _RasterizeGaussians(torch.autograd.Function):
         grad_mask = getattr(ctx, "grad_mask", None)
         if grad_mask is None or grad_mask.numel() == 0:
             grad_mask = means3D.new_empty((0,), dtype=torch.bool)
+        color_grad_mask = getattr(ctx, "color_grad_mask", None)
+        if color_grad_mask is None or color_grad_mask.numel() == 0:
+            color_grad_mask = means3D.new_empty((0,), dtype=torch.bool)
         tile_mask = getattr(ctx, "tile_mask", None)
         if tile_mask is None or tile_mask.numel() == 0:
             tile_mask = means3D.new_empty((0,), dtype=torch.bool)
@@ -146,6 +165,7 @@ class _RasterizeGaussians(torch.autograd.Function):
                 binningBuffer,
                 imgBuffer,
                 grad_mask,
+                color_grad_mask,
                 tile_mask,
                 active_indices,
                 raster_settings.antialiasing,
@@ -163,6 +183,8 @@ class _RasterizeGaussians(torch.autograd.Function):
             grad_scales,
             grad_rotations,
             grad_cov3Ds_precomp,
+            None,
+            None,
             None,
             None,
             None,
@@ -202,7 +224,7 @@ class GaussianRasterizer(nn.Module):
             
         return visible
 
-    def forward(self, means3D, means2D, opacities, shs = None, colors_precomp = None, scales = None, rotations = None, cov3D_precomp = None, grad_mask = None, tile_mask = None, active_indices = None):
+    def forward(self, means3D, means2D, opacities, shs = None, colors_precomp = None, scales = None, rotations = None, cov3D_precomp = None, grad_mask = None, color_grad_mask = None, tile_mask = None, active_indices = None, grad_mask_forward = True):
         
         raster_settings = self.raster_settings
 
@@ -225,6 +247,8 @@ class GaussianRasterizer(nn.Module):
             cov3D_precomp = torch.Tensor([])
         if grad_mask is None:
             grad_mask = means3D.new_empty((0,), dtype=torch.bool)
+        if color_grad_mask is None:
+            color_grad_mask = means3D.new_empty((0,), dtype=torch.bool)
         if tile_mask is None:
             tile_mask = means3D.new_empty((0,), dtype=torch.bool)
         if active_indices is None:
@@ -243,9 +267,11 @@ class GaussianRasterizer(nn.Module):
             rotations,
             cov3D_precomp,
             grad_mask,
+            color_grad_mask,
             tile_mask,
             active_indices,
             raster_settings, 
+            grad_mask_forward,
         )
 
 

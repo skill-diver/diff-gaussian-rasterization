@@ -416,7 +416,8 @@ __global__ void preprocessCUDA(
 	glm::vec3* dL_dscale,
 	glm::vec4* dL_drot,
 	float* dL_dopacity,
-	const bool* grad_mask)
+	const bool* grad_mask,
+	const bool* color_grad_mask)
 {
 	auto idx = cg::this_grid().thread_rank();
 	if (idx >= P || !(radii[idx] > 0) || (grad_mask && !grad_mask[idx]))
@@ -442,7 +443,7 @@ __global__ void preprocessCUDA(
 	dL_dmeans[idx] += dL_dmean;
 
 	// Compute gradient updates due to computing colors from SHs
-	if (shs)
+	if (shs && (!color_grad_mask || color_grad_mask[idx]))
 		computeColorFromSH(idx, D, M, (glm::vec3*)means, *campos, shs, clamped, (glm::vec3*)dL_dcolor, (glm::vec3*)dL_dmeans, (glm::vec3*)dL_dsh);
 
 	// Compute gradient updates due to computing covariance from scale/rotation
@@ -472,6 +473,7 @@ renderCUDA(
 	float* __restrict__ dL_dcolors,
 	float* __restrict__ dL_dinvdepths,
 	const bool* __restrict__ grad_mask,
+	const bool* __restrict__ color_grad_mask,
 	const bool* __restrict__ tile_mask
 )
 {
@@ -587,6 +589,7 @@ renderCUDA(
 			const int global_id = collected_id[j];
 			if (grad_mask && !grad_mask[global_id])
 				continue;
+			const bool color_active = !(color_grad_mask && !color_grad_mask[global_id]);
 			for (int ch = 0; ch < C; ch++)
 			{
 				const float c = collected_colors[ch * BLOCK_SIZE + j];
@@ -599,7 +602,8 @@ renderCUDA(
 				// Update the gradients w.r.t. color of the Gaussian. 
 				// Atomic, since this pixel is just one of potentially
 				// many that were affected by this Gaussian.
-				atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor * dL_dchannel);
+				if (color_active)
+					atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor * dL_dchannel);
 			}
 			// Propagate gradients from inverse depth to alphaas and
 			// per Gaussian inverse depths
@@ -673,7 +677,8 @@ void BACKWARD::preprocess(
 	glm::vec3* dL_dscale,
 	glm::vec4* dL_drot,
 	bool antialiasing,
-	const bool* grad_mask)
+	const bool* grad_mask,
+	const bool* color_grad_mask)
 {
 	// Propagate gradients for the path of 2D conic matrix computation. 
 	// Somewhat long, thus it is its own kernel rather than being part of 
@@ -720,7 +725,8 @@ void BACKWARD::preprocess(
 		dL_dscale,
 		dL_drot,
 		dL_dopacity,
-		grad_mask);
+		grad_mask,
+		color_grad_mask);
 }
 
 void BACKWARD::render(
@@ -743,6 +749,7 @@ void BACKWARD::render(
 	float* dL_dcolors,
 	float* dL_dinvdepths,
 	const bool* grad_mask,
+	const bool* color_grad_mask,
 	const bool* tile_mask)
 {
 	renderCUDA<NUM_CHANNELS> << <grid, block >> >(
@@ -764,6 +771,7 @@ void BACKWARD::render(
 		dL_dcolors,
 		dL_dinvdepths,
 		grad_mask,
+		color_grad_mask,
 		tile_mask
 		);
 }

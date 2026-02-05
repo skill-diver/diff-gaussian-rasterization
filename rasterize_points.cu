@@ -54,6 +54,7 @@ RasterizeGaussiansCUDA(
 	const torch::Tensor& campos,
 	const bool prefiltered,
 	const bool antialiasing,
+	const torch::Tensor& grad_mask,
 	const bool debug)
 {
   if (means3D.ndimension() != 2 || means3D.size(1) != 3) {
@@ -94,6 +95,12 @@ RasterizeGaussiansCUDA(
 		M = sh.size(1);
       }
 
+	  const bool* grad_mask_ptr = nullptr;
+	  if (grad_mask.numel() != 0)
+	  {
+		  grad_mask_ptr = grad_mask.contiguous().data<bool>();
+	  }
+
 	  rendered = CudaRasterizer::Rasterizer::forward(
 	    geomFunc,
 		binningFunc,
@@ -102,6 +109,7 @@ RasterizeGaussiansCUDA(
 		background.contiguous().data<float>(),
 		W, H,
 		means3D.contiguous().data<float>(),
+		grad_mask_ptr,
 		sh.contiguous().data_ptr<float>(),
 		colors.contiguous().data<float>(), 
 		opacity.contiguous().data<float>(), 
@@ -149,6 +157,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	const torch::Tensor& binningBuffer,
 	const torch::Tensor& imageBuffer,
 	const torch::Tensor& grad_mask,
+	const torch::Tensor& color_grad_mask,
 	const torch::Tensor& tile_mask,
 	const torch::Tensor& active_indices,
 	const bool antialiasing,
@@ -192,6 +201,11 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	  {
 		  grad_mask_ptr = grad_mask.contiguous().data<bool>();
 	  }
+	  const bool* color_grad_mask_ptr = nullptr;
+	  if (color_grad_mask.numel() != 0)
+	  {
+		  color_grad_mask_ptr = color_grad_mask.contiguous().data<bool>();
+	  }
 	  const bool* tile_mask_ptr = nullptr;
 	  if (tile_mask.numel() != 0)
 	  {
@@ -223,6 +237,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	  tan_fovy,
 	  radii.contiguous().data<int>(),
 	  grad_mask_ptr,
+	  color_grad_mask_ptr,
 	  tile_mask_ptr,
 	  active_indices_ptr,
 	  active_count,

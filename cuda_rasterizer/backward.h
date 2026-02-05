@@ -40,6 +40,7 @@ namespace BACKWARD
 		float* dL_dcolors,
 		float* dL_dinvdepths,
 		const bool* grad_mask,
+		const bool* color_grad_mask,
 		const bool* tile_mask);
 
 	void preprocess(
@@ -69,7 +70,8 @@ namespace BACKWARD
 		glm::vec3* dL_dscale,
 		glm::vec4* dL_drot,
 		bool antialiasing,
-		const bool* grad_mask);
+		const bool* grad_mask,
+		const bool* color_grad_mask);
 }
 
 #endif
