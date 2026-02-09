@@ -429,6 +429,7 @@ void CudaRasterizer::Rasterizer::backward(
 	float* dL_dsh,
 	float* dL_dscale,
 	float* dL_drot,
+	bool compute_geom_grad,
 	bool antialiasing,
 	bool debug)
 {
@@ -572,7 +573,8 @@ void CudaRasterizer::Rasterizer::backward(
 		dL_dinvdepth,
 		render_grad_mask,
 		color_grad_mask,
-		tile_mask), debug);
+		tile_mask,
+		compute_geom_grad), debug);
 
 	// Take care of the rest of preprocessing. Was the precomputed covariance
 	// given to us or a scales/rot pair? If precomputed, pass that. If not,
@@ -605,7 +607,8 @@ void CudaRasterizer::Rasterizer::backward(
 		(glm::vec4*)dL_drot,
 		antialiasing,
 		grad_mask,
-		color_grad_mask), debug);
+		color_grad_mask,
+		compute_geom_grad), debug);
 
 	if (sort_temp) cudaFree(sort_temp);
 	if (active_ranges) cudaFree(active_ranges);

@@ -168,6 +168,7 @@ class _RasterizeGaussians(torch.autograd.Function):
                 color_grad_mask,
                 tile_mask,
                 active_indices,
+                raster_settings.compute_geom_grad,
                 raster_settings.antialiasing,
                 raster_settings.debug)
 
@@ -205,6 +206,7 @@ class GaussianRasterizationSettings(NamedTuple):
     sh_degree : int
     campos : torch.Tensor
     prefiltered : bool
+    compute_geom_grad : bool
     debug : bool
     antialiasing : bool
 

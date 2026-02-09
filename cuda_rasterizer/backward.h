@@ -41,7 +41,8 @@ namespace BACKWARD
 		float* dL_dinvdepths,
 		const bool* grad_mask,
 		const bool* color_grad_mask,
-		const bool* tile_mask);
+		const bool* tile_mask,
+		bool compute_geom_grad);
 
 	void preprocess(
 		int P, int D, int M,
@@ -71,7 +72,8 @@ namespace BACKWARD
 		glm::vec4* dL_drot,
 		bool antialiasing,
 		const bool* grad_mask,
-		const bool* color_grad_mask);
+		const bool* color_grad_mask,
+		bool compute_geom_grad);
 }
 
 #endif

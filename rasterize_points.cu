@@ -160,6 +160,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	const torch::Tensor& color_grad_mask,
 	const torch::Tensor& tile_mask,
 	const torch::Tensor& active_indices,
+	const bool compute_geom_grad,
 	const bool antialiasing,
 	const bool debug)
 {
@@ -256,6 +257,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	  dL_dsh.contiguous().data<float>(),
 	  dL_dscales.contiguous().data<float>(),
 	  dL_drotations.contiguous().data<float>(),
+	  compute_geom_grad,
 	  antialiasing,
 	  debug);
   }

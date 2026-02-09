@@ -92,6 +92,7 @@ namespace CudaRasterizer
 			float* dL_dsh,
 			float* dL_dscale,
 			float* dL_drot,
+			bool compute_geom_grad,
 			bool antialiasing,
 			bool debug);
 	};
