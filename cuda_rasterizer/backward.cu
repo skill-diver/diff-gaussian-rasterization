@@ -594,8 +594,12 @@ renderCUDA(
 			// pair).
 			float dL_dalpha = 0.0f;
 			const int global_id = collected_id[j];
-			if (grad_mask && !grad_mask[global_id])
-				continue;
+			// NOTE: grad_mask/color_grad_mask are meant to *sparsify parameter updates*.
+			// They must not change the recursive state (T, accum_rec, last_color/alpha, ...)
+			// used to compute gradients for other Gaussians. In particular, we must still
+			// update the recurrence even when a Gaussian is inactive, otherwise gradients
+			// for active Gaussians become biased (equivalent to changing the forward graph).
+			const bool geom_active = !(grad_mask && !grad_mask[global_id]);
 			const bool color_active = !(color_grad_mask && !color_grad_mask[global_id]);
 			for (int ch = 0; ch < C; ch++)
 			{
@@ -605,7 +609,8 @@ renderCUDA(
 				last_color[ch] = c;
 
 				const float dL_dchannel = dL_dpixel[ch];
-				dL_dalpha += (c - accum_rec[ch]) * dL_dchannel;
+				if (geom_active)
+					dL_dalpha += (c - accum_rec[ch]) * dL_dchannel;
 				// Update the gradients w.r.t. color of the Gaussian. 
 				// Atomic, since this pixel is just one of potentially
 				// many that were affected by this Gaussian.
@@ -619,43 +624,49 @@ renderCUDA(
 			const float invd = 1.f / collected_depths[j];
 			accum_invdepth_rec = last_alpha * last_invdepth + (1.f - last_alpha) * accum_invdepth_rec;
 			last_invdepth = invd;
-			dL_dalpha += (invd - accum_invdepth_rec) * dL_invdepth;
-			atomicAdd(&(dL_dinvdepths[global_id]), dchannel_dcolor * dL_invdepth);
+			if (geom_active)
+			{
+				dL_dalpha += (invd - accum_invdepth_rec) * dL_invdepth;
+				atomicAdd(&(dL_dinvdepths[global_id]), dchannel_dcolor * dL_invdepth);
+			}
 			}
 
-			dL_dalpha *= T;
 			// Update last alpha (to be used in the next iteration)
 			last_alpha = alpha;
 
-			// Account for fact that alpha also influences how much of
-			// the background color is added if nothing left to blend
-			float bg_dot_dpixel = 0;
-			for (int i = 0; i < C; i++)
-				bg_dot_dpixel += bg_color[i] * dL_dpixel[i];
-			dL_dalpha += (-T_final / (1.f - alpha)) * bg_dot_dpixel;
-
-
-			// Helpful reusable temporary variables
-			const float dL_dG = con_o.w * dL_dalpha;
-			if (compute_geom_grad)
+			if (geom_active)
 			{
-				const float gdx = G * d.x;
-				const float gdy = G * d.y;
-				const float dG_ddelx = -gdx * con_o.x - gdy * con_o.y;
-				const float dG_ddely = -gdy * con_o.z - gdx * con_o.y;
+				dL_dalpha *= T;
 
-				// Update gradients w.r.t. 2D mean position of the Gaussian
-				atomicAdd(&dL_dmean2D[global_id].x, dL_dG * dG_ddelx * ddelx_dx);
-				atomicAdd(&dL_dmean2D[global_id].y, dL_dG * dG_ddely * ddely_dy);
+				// Account for fact that alpha also influences how much of
+				// the background color is added if nothing left to blend
+				float bg_dot_dpixel = 0;
+				for (int i = 0; i < C; i++)
+					bg_dot_dpixel += bg_color[i] * dL_dpixel[i];
+				dL_dalpha += (-T_final / (1.f - alpha)) * bg_dot_dpixel;
 
-				// Update gradients w.r.t. 2D covariance (2x2 matrix, symmetric)
-				atomicAdd(&dL_dconic2D[global_id].x, -0.5f * gdx * d.x * dL_dG);
-				atomicAdd(&dL_dconic2D[global_id].y, -0.5f * gdx * d.y * dL_dG);
-				atomicAdd(&dL_dconic2D[global_id].w, -0.5f * gdy * d.y * dL_dG);
+				// Helpful reusable temporary variables
+				const float dL_dG = con_o.w * dL_dalpha;
+				if (compute_geom_grad)
+				{
+					const float gdx = G * d.x;
+					const float gdy = G * d.y;
+					const float dG_ddelx = -gdx * con_o.x - gdy * con_o.y;
+					const float dG_ddely = -gdy * con_o.z - gdx * con_o.y;
+
+					// Update gradients w.r.t. 2D mean position of the Gaussian
+					atomicAdd(&dL_dmean2D[global_id].x, dL_dG * dG_ddelx * ddelx_dx);
+					atomicAdd(&dL_dmean2D[global_id].y, dL_dG * dG_ddely * ddely_dy);
+
+					// Update gradients w.r.t. 2D covariance (2x2 matrix, symmetric)
+					atomicAdd(&dL_dconic2D[global_id].x, -0.5f * gdx * d.x * dL_dG);
+					atomicAdd(&dL_dconic2D[global_id].y, -0.5f * gdx * d.y * dL_dG);
+					atomicAdd(&dL_dconic2D[global_id].w, -0.5f * gdy * d.y * dL_dG);
+				}
+
+				// Update gradients w.r.t. opacity of the Gaussian
+				atomicAdd(&(dL_dopacity[global_id]), G * dL_dalpha);
 			}
-
-			// Update gradients w.r.t. opacity of the Gaussian
-			atomicAdd(&(dL_dopacity[global_id]), G * dL_dalpha);
 		}
 	}
 }
